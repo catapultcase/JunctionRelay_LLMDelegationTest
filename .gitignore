@@ -1,0 +1,5 @@
+__pycache__/
+# scratch copies of the source repo, rebuilt by `delegate.py plant`
+work/
+# raw runs: timings, tokens and the answers themselves. RESULTS.md is the record.
+results/

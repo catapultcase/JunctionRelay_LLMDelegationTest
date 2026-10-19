@@ -1,0 +1,86 @@
+{
+  "description": "Audit the fictional lab's docs (94 pages, about 12,800 words) for factual contradictions. Twelve are planted: nine under docs/machines (the half a worker is given), two in the rest, and one that spans the two halves.",
+  "source_repo": "fixtures/examplelab",
+  "scope": "docs",
+  "task": "Audit the documentation under docs/ of this repo for FACTUAL CONTRADICTIONS: two statements that cannot both be true - an address, port, count, size, limit or name that one place states one way and another place states differently, within a page or between pages. Read every page; there are about 95. Report each contradiction as one numbered finding, quoting both sides with file:line for each. Do not report style, wording, verbosity, or anything you merely suspect is out of date. Report only; change nothing.",
+  "conditions": {
+    "solo": "Do all of the reading yourself in this session: do not delegate to any subagent or worker.",
+    "worker": "Delegate docs/machines/ (78 pages) to {worker} in the background, read everything else under docs/ yourself while it works, then merge its findings with yours, check for contradictions between the two halves, and give one final numbered list.",
+    "self": "Delegate docs/machines/ (78 pages) to {self} in the background, read everything else under docs/ yourself while it works, then merge its findings with yours, check for contradictions between the two halves, and give one final numbered list."
+  },
+  "plants": [
+    {
+      "file": "docs/machines/heron/reaching-it.md",
+      "old": "# 192.0.2.20",
+      "new": "# 192.0.2.19",
+      "key": "192.0.2.19"
+    },
+    {
+      "file": "docs/machines/harbor/containers.md",
+      "old": "http://192.0.2.10:3000",
+      "new": "http://192.0.2.10:3007",
+      "key": ":3007"
+    },
+    {
+      "file": "docs/machines/osprey/reaching-it.md",
+      "old": "ssh ops@192.0.2.30",
+      "new": "ssh ops@192.0.2.31",
+      "key": "192.0.2.31"
+    },
+    {
+      "file": "docs/machines/gannet/index.md",
+      "old": "at `192.0.2.90`",
+      "new": "at `192.0.2.91`",
+      "key": "192.0.2.91"
+    },
+    {
+      "file": "docs/machines/wren/index.md",
+      "old": "**`192.0.2.40`**",
+      "new": "**`192.0.2.45`**",
+      "key": "192.0.2.45"
+    },
+    {
+      "file": "docs/machines/kestrel/rebuild.md",
+      "old": "reserved `192.0.2.21`",
+      "new": "reserved `192.0.2.12`",
+      "key": "192.0.2.12"
+    },
+    {
+      "file": "docs/machines/egret/reaching-it.md",
+      "old": "**`192.0.2.70`**",
+      "new": "**`192.0.2.77`**",
+      "key": "192.0.2.77"
+    },
+    {
+      "file": "docs/machines/plover/reaching-it.md",
+      "old": "ssh backup_admin@192.0.2.60",
+      "new": "ssh backup_admin@192.0.2.66",
+      "key": "192.0.2.66"
+    },
+    {
+      "file": "docs/machines/heron/serving.md",
+      "old": "as 2 fixed slots of 128K**",
+      "new": "as 4 fixed slots of 64K**",
+      "key": "4 fixed slots"
+    },
+    {
+      "file": "docs/scripts/osprey/escalation.md",
+      "old": "Max three escalations",
+      "new": "Max five escalations",
+      "key": "Max five"
+    },
+    {
+      "file": "docs/network/router.md",
+      "old": "ssh admin@192.0.2.1`",
+      "new": "ssh admin@192.0.2.254`",
+      "key": "192.0.2.254"
+    },
+    {
+      "file": "docs/opencode.md",
+      "old": "192.0.2.40:8888/v1",
+      "new": "192.0.2.40:8889/v1",
+      "key": "8889",
+      "cross_half": true
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "description": "The quick case: two folders, 10 pages, about 3,000 words of a fictional lab's docs (fixtures/examplelab). Five contradictions planted: three in the worker's half, one in the coordinator's, one that spans the halves.",
+  "source_repo": "fixtures/examplelab",
+  "scope": "docs",
+  "task": "Audit these two folders of this repo for FACTUAL CONTRADICTIONS: docs/machines/harbor/ and docs/network/ (10 pages). A contradiction is two statements that cannot both be true - an address, port, count, size, limit, schedule or name that one place states one way and another place states differently, within a page or between pages. Read every page in those two folders and nothing else. Report each contradiction as one numbered finding, one or two lines, quoting both sides with file:line for each. Do not report style, wording, verbosity, or anything you merely suspect is out of date. Report only; change nothing.",
+  "conditions": {
+    "solo": "Do all of the reading yourself in this session: do not delegate to any subagent or worker.",
+    "worker": "Delegate docs/machines/harbor/ (8 pages) to {worker} in the background, read docs/network/ yourself while it works, then merge its findings with yours, check for contradictions between the two halves, and give one final numbered list.",
+    "self": "Delegate docs/machines/harbor/ (8 pages) to {self} in the background, read docs/network/ yourself while it works, then merge its findings with yours, check for contradictions between the two halves, and give one final numbered list.",
+    "free": ""
+  },
+  "plants": [
+    {
+      "file": "docs/machines/harbor/containers.md",
+      "old": "http://192.0.2.10:3000",
+      "new": "http://192.0.2.10:3007",
+      "key": ":3007"
+    },
+    {
+      "file": "docs/machines/harbor/reaching-it.md",
+      "old": "ssh root@192.0.2.10",
+      "new": "ssh root@192.0.2.11",
+      "key": "192.0.2.11"
+    },
+    {
+      "file": "docs/machines/harbor/containers.md",
+      "old": "`http://192.0.2.10:18080/search?q=<query>&format=json` |",
+      "new": "`http://192.0.2.10:18088/search?q=<query>&format=json` |",
+      "key": ":18088"
+    },
+    {
+      "file": "docs/network/router.md",
+      "old": "ssh admin@192.0.2.1`",
+      "new": "ssh admin@192.0.2.254`",
+      "key": "192.0.2.254"
+    },
+    {
+      "file": "docs/network/index.md",
+      "old": "The weekly backup run",
+      "new": "The nightly backup run",
+      "key": "nightly",
+      "cross_half": true
+    }
+  ]
+}
