@@ -17,7 +17,7 @@ pinned by this repo's own history) or, with `source_commit`, any git repo at tha
 
 | Step | Command | What it does |
 |---|---|---|
-| Plant | `./delegate.py plant cases/<case>.json` | copies the source (or clones it at its commit) into `work/<case>/repo`, plants each defect, checks every key occurs exactly once, and replaces the git history with one commit |
+| Plant | `./delegate.py plant cases/<case>.json` | copies the source (or clones it at its commit) into a temp dir OUTSIDE this checkout (`$TMPDIR/llm-delegation-<case>-<hash of the checkout>/repo`), plants each defect, checks every key occurs exactly once, and replaces the git history with one commit |
 | Run | `./delegate.py run cases/<case>.json [--agent worker=<name>]` | every condition x `--repeats` (default 2), each in a real OpenCode TUI under tmux; resumable |
 | Score | `./delegate.py summary cases/<case>.json` | the table: wall time, planted defects found (and how many the worker itself found), tokens |
 | Post | `./delegate.py post cases/<case>.json [--repeats N] [--dry-run]` | one JR row-set per coordinator, through JunctionRelay_LLMSuiteKit's `jrsuite`; `--dry-run` prints the rows |
@@ -69,7 +69,9 @@ assistant turn's completion), the coordinator's tokens (in, cached, out, reasoni
 each worker's model, tokens and start/end, the timeline (when it delegated, when the report landed),
 the final answer and the worker's own report. `planted_found` is scored on the FINAL answer;
 `worker_found` on the worker's report, so a defect the worker found and the coordinator dropped
-shows as the difference.
+shows as the difference. Each run also records every path its tool calls (the coordinator's and each
+worker's) reached outside the scratch repo; a run that touched one is refused at post time, and it is
+recorded as such, never silently posted.
 
 ## Rules
 
@@ -78,7 +80,7 @@ shows as the difference.
   its `.json`).
 - ⛔ **Balanced order.** Conditions run forwards on odd repeats and backwards on even ones. One run
   per condition is an anecdote: the same solo task took 136 s and 238 s on two attempts.
-- ⛔ **Never plant in the real repo.** `plant` works on a clone under `work/`.
+- ⛔ **Never plant in the real repo.** `plant` works on a clone under a temp directory outside the checkout.
 - **Warm the worker box** the way it will be in service. A first delegation to a cold box paid a
   25-50 s model load (2026-10-02).
 - The worker's half and the coordinator's half are part of the condition's wording. Change the

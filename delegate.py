@@ -15,14 +15,17 @@ Runs on the machine OpenCode runs on, against whatever model OpenCode's config n
 coordinator. See ARCHITECTURE.md for why each run is a real TUI session and not `opencode run`.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -46,10 +49,20 @@ SUITE_VERSION = "2"
 AGENTS = {"worker": "worker", "self": "self-worker"}
 
 
+def work_dir(name):
+    # ⛔ THE PLANTED SCRATCH REPO MUST LIVE OUTSIDE THE CHECKOUT. The cases and fixtures beside this
+    # file carry the answer key (plants, keys, the unplanted source), so an agent started in the
+    # checkout could read either - the git history was stripped for exactly this reason, but the key
+    # was left on the same filesystem. The work dir is a temp dir, named after the case and the
+    # checkout, and rebuilt fresh by `plant`.
+    h = hashlib.sha256(HERE.encode()).hexdigest()[:12]
+    return os.path.join(tempfile.gettempdir(), f"llm-delegation-{name}-{h}")
+
+
 def load_case(path):
     case = json.load(open(path))
     case["name"] = os.path.splitext(os.path.basename(path))[0]
-    case["work"] = os.path.join(HERE, "work", case["name"])
+    case["work"] = work_dir(case["name"])
     case["repo"] = os.path.join(case["work"], "repo")
     case["results"] = os.path.join(HERE, "results", case["name"])
     return case
@@ -106,7 +119,7 @@ def run_one(case, name, prompt, limit_s):
     t_launch = time.time() * 1000
     subprocess.run(["tmux", "kill-session", "-t", name], stderr=subprocess.DEVNULL)
     subprocess.run(["tmux", "new-session", "-d", "-s", name, "-x", "180", "-y", "50",
-                    f"cd {case['repo']} && exec {OPENCODE} --auto"], check=True)
+                    f"cd {shlex.quote(case['repo'])} && exec {shlex.quote(OPENCODE)} --auto"], check=True)
     time.sleep(14)
     subprocess.run(["tmux", "send-keys", "-t", name, "-l", prompt])
     time.sleep(1)
@@ -137,6 +150,49 @@ def run_one(case, name, prompt, limit_s):
     if not sid:
         return {"run": name, "state": "no session created"}, "", ""
     return collect(case, name, sid, state)
+
+
+def _path_candidates(x):
+    """Every path-like token in a tool call's input: absolute paths, and relative tokens that carry a
+    slash or start with '.' (docs/x, ./x, ../../x). URLs and prose are left to the caller's check."""
+    if isinstance(x, str):
+        for tok in x.split():
+            tok = tok.strip("'\"`;,)")
+            if not tok or "://" in tok:
+                continue
+            if tok.startswith("/"):
+                yield tok
+            elif "/" in tok or tok.startswith("."):
+                yield tok
+    elif isinstance(x, dict):
+        for v in x.values():
+            yield from _path_candidates(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _path_candidates(v)
+
+
+def outside_paths(repo, msgs, who=None):
+    """Every path a tool call in the session touches that resolves outside the repo. A run whose
+    tool calls touch anything outside the repo is refused at post time."""
+    repo_real = os.path.realpath(repo)
+    found = []
+    for typ, data, _tc in msgs:
+        if typ != "assistant":
+            continue
+        d = json.loads(data) if isinstance(data, str) else data
+        for x in d.get("content") or []:
+            if not isinstance(x, dict) or x.get("type") != "tool":
+                continue
+            tin = (x.get("state") or {}).get("input")
+            label = f"{who}: " if who else ""
+            for cand in _path_candidates(tin):
+                p = os.path.realpath(os.path.join(repo_real, cand))
+                if p != repo_real and not p.startswith(repo_real + os.sep):
+                    entry = f"{label}{x.get('name') or 'tool'}: {cand}"
+                    if entry not in found:
+                        found.append(entry)
+    return found
 
 
 def collect(case, name, sid, state):
@@ -172,6 +228,7 @@ def collect(case, name, sid, state):
         if d.get("finish") == "stop":
             timeline.append(f"+{(done - t0) / 1000:.0f}s coordinator turn ends")
     final = texts[-1] if texts else ""
+    outside = outside_paths(case["repo"], msgs)
     kids, worker_text = [], ""
     for k in q("select id, agent, model, tokens_input, tokens_output, time_created from session_v2 where parent_id=?",
                (sid,)):
@@ -183,6 +240,7 @@ def collect(case, name, sid, state):
                         worker_text += x.get("text", "") + "\n"
         kids.append({"agent": k[1], "model": json.loads(k[2] or "{}").get("id"), "in": k[3], "out": k[4],
                      "start_s": round((k[5] - t0) / 1000), "end_s": round((max(m[2] for m in km) - t0) / 1000)})
+        outside += outside_paths(case["repo"], km, who=k[1])
     keys = [p["key"] for p in case["plants"]]
     where = {p["key"]: p["file"] + (" (cross-half)" if p.get("cross_half") else "") for p in case["plants"]}
     res = {"run": name, "state": state, "session": sid, "coordinator_model": model,
@@ -191,7 +249,8 @@ def collect(case, name, sid, state):
            "missed": [f"{k} ({where[k]})" for k in keys if k not in final],
            "worker_found": sum(k in worker_text for k in keys) if kids else None,
            "numbered_findings": len(re.findall(r"(?m)^\s*(?:#+\s*)?\**\d+[.)]", final)),
-           "coordinator_tokens": tok, "tools": tools, "children": kids, "timeline": timeline}
+           "coordinator_tokens": tok, "tools": tools, "children": kids, "timeline": timeline,
+           "outside_paths": outside}
     return res, final, worker_text
 
 
@@ -230,6 +289,9 @@ def run(case, conditions, repeats, limit_s):
         json.dump(res, open(out + ".json", "w"), indent=1)
         print(f"{name}: {res['state']}, {res.get('wall_s')} s, "
               f"{res.get('planted_found')}/{res.get('planted_total')} planted found", flush=True)
+        if res.get("outside_paths"):
+            print(f"{name}: ⛔ {len(res['outside_paths'])} path(s) outside the repo, not postable: "
+                  + "; ".join(res["outside_paths"]), flush=True)
 
 
 # ----------------------------------------------------------------- summary
@@ -347,12 +409,21 @@ def post(case, repeats, dry_run):
     for coord, rs in sorted(by.items()):
         short = []
         for c in case["conditions"]:
-            ok = [r for r in rs if r.get("condition") == c and r.get("state") == "finished"]
+            finished = [r for r in rs if r.get("condition") == c and r.get("state") == "finished"]
+            # ⛔ A run whose tool calls reached outside the repo is refused, not posted: the scratch
+            # repo is the only place the model is supposed to be able to look.
+            leaked = [r for r in finished if r.get("outside_paths")]
+            ok = [r for r in finished if not r.get("outside_paths")]
             if len(ok) < repeats:
                 bad = [f"{r['run'].replace('deleg-', '')} {r['state']}" for r in rs
                        if r.get("condition") == c and r.get("state") != "finished"]
-                short.append(f"{c} {len(ok)}/{repeats}" + (f" ({', '.join(bad)}: delete its .json and rerun)"
-                                                           if bad else ""))
+                reasons = []
+                if bad:
+                    reasons.append(", ".join(bad) + ": delete its .json and rerun")
+                if leaked:
+                    reasons.append("; ".join(f"{r['run'].replace('deleg-', '')} reached outside the repo"
+                                              for r in leaked))
+                short.append(f"{c} {len(ok)}/{repeats}" + (f" ({'; '.join(reasons)})" if reasons else ""))
         if short:
             refused.append(f"{coord}: not posted, runs missing - {'; '.join(short)}")
             continue
