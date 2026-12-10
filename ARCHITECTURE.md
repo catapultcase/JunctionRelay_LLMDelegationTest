@@ -71,7 +71,9 @@ the final answer and the worker's own report. `planted_found` is scored on the F
 `worker_found` on the worker's report, so a defect the worker found and the coordinator dropped
 shows as the difference. Each run also records every path its tool calls (the coordinator's and each
 worker's) reached outside the scratch repo; a run that touched one is refused at post time, and it is
-recorded as such, never silently posted.
+recorded as such, never silently posted. Paths are found shell-aware (~, $HOME and other variables,
+--opt=path, redirections and cd are resolved), and one leaked run blocks its coordinator's post until it is
+deleted and rerun.
 
 ## Rules
 

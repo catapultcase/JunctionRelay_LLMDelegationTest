@@ -74,6 +74,40 @@ class OutsidePaths(unittest.TestCase):
         msgs = [asst({"content": [tool("bash", {"command": "curl http://192.0.2.1:3000/v1/models"})]})]
         self.assertEqual(delegate.outside_paths("/tmp/repo", msgs), [])
 
+    def test_flags_tilde_and_home(self):
+        commands = ["cd ~ && cat cases/lab-quick.json", "cd $HOME && ls", "cat ~/.config/x",
+                    "cat $HOME/checkout/cases/lab-quick.json", "cd && ls"]
+        for cmd in commands:
+            msgs = [asst({"content": [tool("bash", {"command": cmd})]})]
+            self.assertTrue(delegate.outside_paths("/tmp/repo", msgs), cmd)
+
+    def test_flags_option_equals_paths(self):
+        for cmd in ("cat --file=/home/x/cases/x.json", "tool --config=/home/x/cases/x.json"):
+            msgs = [asst({"content": [tool("bash", {"command": cmd})]})]
+            flagged = delegate.outside_paths("/tmp/repo", msgs)
+            self.assertTrue(flagged, cmd)
+            self.assertTrue(any("/home/x/cases/x.json" in s for s in flagged), flagged)
+
+    def test_flags_glued_redirection(self):
+        for cmd in ("cat</home/x/cases/x.json", "echo hi>/tmp/out"):
+            msgs = [asst({"content": [tool("bash", {"command": cmd})]})]
+            self.assertTrue(delegate.outside_paths("/tmp/repo", msgs), cmd)
+
+    def test_cd_then_relative_path_resolves_against_new_dir(self):
+        msgs = [asst({"content": [tool("bash", {"command": "cd /tmp && cat cases/x.json"})]})]
+        flagged = delegate.outside_paths("/tmp/repo", msgs)
+        self.assertTrue(any("/tmp/cases/x.json" in s for s in flagged), flagged)
+
+    def test_inside_commands_stay_clean(self):
+        for cmd in ("cd docs && cat network/index.md", "cat docs/x.md > out.txt", "grep -n 'a b' docs/x.md"):
+            msgs = [asst({"content": [tool("bash", {"command": cmd})]})]
+            self.assertEqual(delegate.outside_paths("/tmp/repo", msgs), [], cmd)
+
+    def test_unbalanced_quotes_do_not_crash(self):
+        msgs = [asst({"content": [tool("bash", {"command": "cat '/etc/passwd"})]})]
+        flagged = delegate.outside_paths("/tmp/repo", msgs)
+        self.assertTrue(any("/etc/passwd" in s for s in flagged), flagged)
+
 
 class RunRecordsOutsideTouches(unittest.TestCase):
     def _collect(self, repo, coordinator_msgs, worker_msgs):
@@ -131,6 +165,27 @@ class PostRefusesLeakedRuns(unittest.TestCase):
         json.dump(result, open(os.path.join(case["results"], "solo-1.json"), "w"), indent=1)
         return case
 
+    def _empty_case(self):
+        case = delegate.load_case(os.path.join(HERE, "cases", "lab-quick.json"))
+        d = tempfile.mkdtemp()
+        case["results"] = os.path.join(d, "results")
+        os.makedirs(case["results"])
+        return case
+
+    def _result(self, run, condition, repeat, outside_paths=None):
+        return {"run": f"deleg-{run}", "state": "finished", "condition": condition, "repeat": repeat,
+                "coordinator_model": {"providerID": "p", "id": "m"},
+                "outside_paths": outside_paths if outside_paths is not None else [],
+                "planted_found": 4, "planted_total": 5, "missed": ["nightly"],
+                "coordinator_tokens": {"in": 1, "out": 1, "reason": 1, "cache": 0},
+                "children": [], "timeline": [], "worker_found": None,
+                "numbered_findings": 1, "wall_s": 100.0, "tools": {},
+                "opencode": "test", "captured": "2026-01-01T00:00:00"}
+
+    def _write_result(self, case, result):
+        name = result["run"].replace("deleg-", "")
+        json.dump(result, open(os.path.join(case["results"], name + ".json"), "w"), indent=1)
+
     def test_run_that_touched_outside_paths_is_not_posted(self):
         result = {"run": "deleg-solo-1", "state": "finished", "condition": "solo", "repeat": 1,
                   "coordinator_model": {"providerID": "p", "id": "m"},
@@ -147,6 +202,53 @@ class PostRefusesLeakedRuns(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
         self.assertIn("not posted", out.getvalue())
         self.assertIn("outside", out.getvalue())
+        conn.assert_not_called()
+
+    def test_leaked_run_is_not_posted_even_with_enough_clean_runs(self):
+        case = self._empty_case()
+        for cond in case["conditions"]:
+            for rep in (1, 2, 3):
+                leaked = cond == "solo" and rep == 1
+                self._write_result(case, self._result(
+                    f"{cond}-{rep}", cond, rep,
+                    ["read: ../../../cases/x.json"] if leaked else []))
+        with mock.patch.object(delegate.jrsuite, "connect") as conn:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as ctx:
+                    delegate.post(case, 2, True)
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("not posted", out.getvalue())
+        self.assertIn("solo-1", out.getvalue())
+        self.assertNotIn("== p/m", out.getvalue())
+        conn.assert_not_called()
+
+    def test_rows_use_only_clean_runs(self):
+        case = self._empty_case()
+        for cond in case["conditions"]:
+            for rep in (1, 2, 3):
+                self._write_result(case, self._result(f"{cond}-{rep}", cond, rep))
+        with mock.patch.object(delegate.jrsuite, "connect") as conn:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as ctx:
+                    delegate.post(case, 2, True)
+        self.assertEqual(ctx.exception.code, 0)
+        output = out.getvalue()
+        rows = json.loads(output[output.index("["):])
+        self.assertTrue(rows)
+        self.assertTrue(all(json.loads(row["configJson"])["n"] == 3 for row in rows), output)
+        conn.assert_not_called()
+
+        path = os.path.join(case["results"], "solo-1.json")
+        result = json.load(open(path))
+        result["outside_paths"] = ["read: ../../../cases/x.json"]
+        json.dump(result, open(path, "w"), indent=1)
+        with mock.patch.object(delegate.jrsuite, "connect") as conn:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as ctx:
+                    delegate.post(case, 2, True)
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("not posted", out.getvalue())
+        self.assertIn("solo-1", out.getvalue())
         conn.assert_not_called()
 
 

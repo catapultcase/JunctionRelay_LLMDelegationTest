@@ -154,16 +154,50 @@ def run_one(case, name, prompt, limit_s):
 
 def _path_candidates(x):
     """Every path-like token in a tool call's input: absolute paths, and relative tokens that carry a
-    slash or start with '.' (docs/x, ./x, ../../x). URLs and prose are left to the caller's check."""
+    slash or start with '.' (docs/x, ./x, ../../x). Shell syntax is resolved: ~ and variables are
+    expanded, --opt=value is split, redirections are separate tokens, and cd changes the directory
+    later relative tokens resolve against. URLs and prose are left to the caller's check."""
     if isinstance(x, str):
-        for tok in x.split():
-            tok = tok.strip("'\"`;,)")
-            if not tok or "://" in tok:
+        try:
+            lex = shlex.shlex(x, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            tokens = x.split()
+        cwd = None
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i].strip("'\"`;,)")
+            if not tok:
+                i += 1
                 continue
-            if tok.startswith("/"):
-                yield tok
-            elif "/" in tok or tok.startswith("."):
-                yield tok
+            if tok == "cd":
+                arg = tokens[i + 1].strip("'\"`;,)") if i + 1 < len(tokens) else None
+                if arg and not all(c in "();<>|&" for c in arg):
+                    if arg.startswith("-") and "=" in arg:
+                        arg = arg.split("=", 1)[1]
+                    arg = os.path.expandvars(os.path.expanduser(arg))
+                    cwd = arg
+                    if arg and "://" not in arg:
+                        yield arg
+                    i += 2
+                    continue
+                cwd = os.path.expanduser("~")
+                yield cwd
+                i += 1
+                continue
+            if all(c in "();<>|&" for c in tok):
+                i += 1
+                continue
+            if tok.startswith("-") and "=" in tok:
+                tok = tok.split("=", 1)[1]
+            tok = os.path.expandvars(os.path.expanduser(tok))
+            if not tok or "://" in tok:
+                i += 1
+                continue
+            if os.path.isabs(tok) or "/" in tok or tok.startswith("."):
+                yield os.path.join(cwd, tok) if cwd is not None else tok
+            i += 1
     elif isinstance(x, dict):
         for v in x.values():
             yield from _path_candidates(v)
@@ -408,11 +442,10 @@ def post(case, repeats, dry_run):
     suite, sets, refused = suite_for(case), [], []
     for coord, rs in sorted(by.items()):
         short = []
+        # ⛔ A leaked run blocks its coordinator's post, and rows are only ever built from clean runs.
+        leaked = [r for r in rs if r.get("outside_paths")]
         for c in case["conditions"]:
             finished = [r for r in rs if r.get("condition") == c and r.get("state") == "finished"]
-            # ⛔ A run whose tool calls reached outside the repo is refused, not posted: the scratch
-            # repo is the only place the model is supposed to be able to look.
-            leaked = [r for r in finished if r.get("outside_paths")]
             ok = [r for r in finished if not r.get("outside_paths")]
             if len(ok) < repeats:
                 bad = [f"{r['run'].replace('deleg-', '')} {r['state']}" for r in rs
@@ -420,10 +453,17 @@ def post(case, repeats, dry_run):
                 reasons = []
                 if bad:
                     reasons.append(", ".join(bad) + ": delete its .json and rerun")
-                if leaked:
+                leaked_finished = [r for r in finished if r.get("outside_paths")]
+                if leaked_finished:
                     reasons.append("; ".join(f"{r['run'].replace('deleg-', '')} reached outside the repo"
-                                              for r in leaked))
+                                              for r in leaked_finished))
                 short.append(f"{c} {len(ok)}/{repeats}" + (f" ({'; '.join(reasons)})" if reasons else ""))
+        if leaked:
+            refused.append(f"{coord}: not posted, run(s) reached outside the repo - "
+                           + "; ".join(f"{r['run'].replace('deleg-', '')} ({r['outside_paths'][0]})"
+                                        for r in leaked)
+                           + "; delete its .json and rerun")
+            continue
         if short:
             refused.append(f"{coord}: not posted, runs missing - {'; '.join(short)}")
             continue
@@ -433,8 +473,8 @@ def post(case, repeats, dry_run):
         sid = ep.get("served_id") if ep else rs[0]["coordinator_model"]["id"]
         rows = []
         for c in case["conditions"]:
-            ok = sorted((r for r in rs if r.get("condition") == c and r.get("state") == "finished"),
-                        key=lambda r: r["repeat"])
+            ok = sorted((r for r in rs if r.get("condition") == c and r.get("state") == "finished"
+                         and not r.get("outside_paths")), key=lambda r: r["repeat"])
             total = ok[0]["planted_total"]
             med = lambda xs: statistics.median(xs)
             cfg = {"case": case["name"], "condition": c, "coordinator": coord, "served_id": sid,
